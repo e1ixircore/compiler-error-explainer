@@ -314,6 +314,70 @@ class TestApplyPatchAPIEndpoint(unittest.TestCase):
         self.assertIn("# check", data["code"])
         ast.parse(data["code"])
 
+    def test_api_apply_patch_non_syntax_issue_while_unrelated_syntax_error_exists(self) -> None:
+        code = (
+            "def broken(x):\n"
+            "    if x = 1:\n"
+            "        return 1\n"
+            "\n"
+            "def greet():\n"
+            '    msg = "Age: " + 25  # concat bug\n'
+            "    return msg\n"
+        )
+        resp = self.client.post(
+            "/api/apply-patch",
+            json={
+                "code": code,
+                "language": "python",
+                "issue": {
+                    "line": 6,
+                    "type": "TypeError",
+                    "error_message": 'can only concatenate str (not "int") to str',
+                    "patch": [
+                        {"sign": "-", "text": 'msg = "Age: " + 25'},
+                        {"sign": "+", "text": 'msg = "Age: " + str(25)'},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["engine"], "line_fallback")
+        self.assertIn('    msg = "Age: " + str(25)  # concat bug', data["code"])
+        # Unrelated SyntaxError on line 2 must remain untouched
+        self.assertIn("    if x = 1:", data["code"])
+
+    def test_api_apply_patch_second_syntax_error_out_of_order(self) -> None:
+        code = (
+            "def first(x):\n"
+            "    if x = 1:\n"
+            "        return 1\n"
+            "\n"
+            "def second(val)\n"
+            "    return val * 2\n"
+        )
+        resp = self.client.post(
+            "/api/apply-patch",
+            json={
+                "code": code,
+                "language": "python",
+                "issue": {
+                    "line": 5,
+                    "type": "SyntaxError",
+                    "error_message": "expected ':'",
+                    "patch": [
+                        {"sign": "-", "text": "def second(val)"},
+                        {"sign": "+", "text": "def second(val):"},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["changed"])
+        self.assertIn("def second(val):", data["code"])
+
 
 if __name__ == "__main__":
     unittest.main()

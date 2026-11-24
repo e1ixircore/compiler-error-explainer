@@ -3,4 +3,4 @@ flask-cors
 codecarbon
 requests
 word2number
-libcst
+libcst<1.9

@@ -17,6 +17,7 @@ import ast
 import difflib
 import re
 import sys
+import textwrap
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import libcst as cst
@@ -1895,7 +1896,7 @@ class _StatementPatchCSTTransformer(cst.CSTTransformer):
 
 def _parse_replacement_statements(plus_lines: Sequence[str]) -> Optional[List[cst.BaseStatement]]:
     """Parse one or more `+` patch lines into LibCST statement nodes."""
-    text = "\n".join(plus_lines).strip()
+    text = textwrap.dedent("\n".join(plus_lines)).strip()
     if not text:
         return None
     try:
@@ -1905,6 +1906,144 @@ def _parse_replacement_statements(plus_lines: Sequence[str]) -> Optional[List[cs
     except cst.ParserSyntaxError:
         pass
     return None
+
+
+def _extract_python_inline_comment(line: str) -> str:
+    """Return a trailing inline `# ...` comment (including preceding spaces) if outside strings."""
+    in_quote: Optional[str] = None
+    escaped = False
+    for i, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            escaped = True
+            continue
+        if in_quote:
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "#":
+                j = i
+                while j > 0 and line[j - 1] in (" ", "\t"):
+                    j -= 1
+                if j > 0:
+                    return line[j:]
+                return ""
+    return ""
+
+
+def _strip_python_inline_comment(line: str) -> str:
+    comment = _extract_python_inline_comment(line)
+    return line[: len(line) - len(comment)] if comment else line
+
+
+def _apply_line_patch_fallback(
+    code: str,
+    target_line: int,
+    patch_entries: Sequence[Dict[str, Any]],
+    language: str = "python",
+) -> Tuple[str, bool, int]:
+    """
+    Indentation- and inline-comment-preserving line-level patch application.
+    Used for non-Python languages and as a fallback for Python when the file
+    contains an unrelated SyntaxError (so LibCST cannot parse the module yet)
+    or when patching a compound-statement header line.
+    """
+    minus_lines = [p.get("text", "") for p in patch_entries if p.get("sign") == "-"]
+    plus_lines = [p.get("text", "") for p in patch_entries if p.get("sign") == "+"]
+    has_minus = bool(minus_lines)
+
+    if not plus_lines:
+        return code, False, target_line
+
+    lines = code.split("\n")
+
+    if has_minus:
+        idx = target_line - 1
+        expected = minus_lines[0].strip()
+
+        def _matches_line(line_text: str, exp: str) -> bool:
+            if not exp:
+                return True
+            if line_text.strip() == exp:
+                return True
+            if language == "python":
+                return _strip_python_inline_comment(line_text).strip() == _strip_python_inline_comment(exp).strip()
+            return False
+
+        if 0 <= idx < len(lines) and not _matches_line(lines[idx], expected):
+            for delta in range(1, 6):
+                for cand in (idx - delta, idx + delta):
+                    if 0 <= cand < len(lines) and _matches_line(lines[cand], expected):
+                        idx = cand
+                        break
+                else:
+                    continue
+                break
+
+        if not (0 <= idx < len(lines)):
+            return code, False, target_line
+
+        span = 1
+        if len(minus_lines) > 1 and idx + len(minus_lines) <= len(lines):
+            if all(_matches_line(lines[idx + k], minus_lines[k].strip()) for k in range(len(minus_lines))):
+                span = len(minus_lines)
+
+        orig_indent = re.match(r"^(\s*)", lines[idx]).group(1)
+        has_rel_indent = any(ln[:1] in (" ", "\t") for ln in plus_lines if ln)
+        if has_rel_indent:
+            dedented = textwrap.dedent("\n".join(plus_lines)).split("\n")
+            rep = [(orig_indent + ln) if ln.strip() else "" for ln in dedented]
+        else:
+            rep = [(orig_indent + ln.strip()) if ln.strip() else "" for ln in plus_lines]
+
+        if language == "python" and span == 1 and len(rep) == 1:
+            inline_comment = _extract_python_inline_comment(lines[idx])
+            if inline_comment and not _extract_python_inline_comment(rep[0]):
+                rep[0] = rep[0] + inline_comment
+
+        lines[idx : idx + span] = rep
+        new_code = "\n".join(lines)
+        return new_code, (new_code != code), idx + 1
+
+    # Insertion-only patch (no '-' lines)
+    p0 = plus_lines[0].strip()
+    is_import_or_include = (
+        (language != "python" and p0.startswith("#include"))
+        or (language == "python" and bool(re.match(r"^(?:import\s+|from\s+)", p0)))
+    )
+    if is_import_or_include:
+        ins_idx = 0
+        if language == "python":
+            while ins_idx < len(lines) and (
+                lines[ins_idx].startswith("#")
+                or not lines[ins_idx].strip()
+                or re.match(r"^(?:import\s+|from\s+)", lines[ins_idx].strip())
+            ):
+                ins_idx += 1
+    else:
+        ins_idx = max(0, min(len(lines), target_line - 1))
+
+    if is_import_or_include:
+        ref_indent = ""
+    elif 0 <= ins_idx < len(lines):
+        ref_indent = re.match(r"^(\s*)", lines[ins_idx]).group(1)
+    else:
+        ref_indent = ""
+
+    has_rel_indent = any(ln[:1] in (" ", "\t") for ln in plus_lines if ln)
+    if has_rel_indent:
+        dedented = textwrap.dedent("\n".join(plus_lines)).split("\n")
+        ins_lines = [(ref_indent + ln) if ln.strip() else "" for ln in dedented]
+    else:
+        ins_lines = [(ref_indent + ln.strip()) if ln.strip() else "" for ln in plus_lines]
+
+    lines[ins_idx:ins_idx] = ins_lines
+    new_code = "\n".join(lines)
+    return new_code, (new_code != code), ins_idx + 1
 
 
 def _compute_patched_lines(before: str, after: str, fallback_line: int) -> List[int]:
@@ -1943,32 +2082,16 @@ def apply_single_issue_patch_cst(
 
     if language != "python":
         # Non-Python (C++) clean fallback
-        lines = code.split("\n")
-        if not plus_lines:
-            return {
-                "code": code, "changed": False, "engine": "cpp_fallback",
-                "target_line": target_line, "line_delta": 0, "patched_lines": [],
-            }
-        if has_minus:
-            idx = target_line - 1
-            if 0 <= idx < len(lines):
-                indent = re.match(r"^(\s*)", lines[idx]).group(1)
-                rep = [indent + t.strip() for t in plus_lines]
-                lines[idx : idx + 1] = rep
-        else:
-            p_text = plus_lines[0].strip()
-            ins_idx = 0 if p_text.startswith("#include") else max(0, target_line - 1)
-            ref_indent = re.match(r"^(\s*)", lines[ins_idx]).group(1) if 0 < ins_idx < len(lines) else ""
-            lines.insert(ins_idx, ref_indent + p_text)
-            target_line = ins_idx + 1
-        new_code = "\n".join(lines)
+        new_code, changed, resolved_line = _apply_line_patch_fallback(
+            code, target_line, patch_entries, language=language
+        )
         return {
             "code": new_code,
-            "changed": new_code != code,
+            "changed": changed,
             "engine": "cpp_fallback",
-            "target_line": target_line,
-            "line_delta": new_code.count("\n") - code.count("\n"),
-            "patched_lines": _compute_patched_lines(code, new_code, target_line),
+            "target_line": resolved_line,
+            "line_delta": new_code.count("\n") - code.count("\n") if changed else 0,
+            "patched_lines": _compute_patched_lines(code, new_code, resolved_line) if changed else [],
         }
 
     # --- Python Strategy 1: Direct Semantic CST Mutation ---
@@ -2074,7 +2197,7 @@ def apply_single_issue_patch_cst(
                 }
 
     # --- Python Strategy 3: SyntaxError / Unparseable Code Rule Repair ---
-    if ast_tree is None:
+    if ast_tree is None and etype in ("", "SyntaxError", "IndentationError", "TabError"):
         from nlp_explainer import NLPExplainer
         ir = {
             "error_type": etype or "SyntaxError",
@@ -2089,6 +2212,24 @@ def apply_single_issue_patch_cst(
                 "code": new_code,
                 "changed": True,
                 "engine": "syntax_rule",
+                "target_line": patched_lines[0],
+                "line_delta": new_code.count("\n") - code.count("\n"),
+                "patched_lines": patched_lines,
+            }
+
+    # --- Python Strategy 4: Indentation- & Comment-Preserving Patch Fallback ---
+    # Handles individual card fixes when an unrelated SyntaxError elsewhere in
+    # the file prevents LibCST parsing, or when patching a compound-statement header.
+    if plus_lines:
+        new_code, changed, resolved_line = _apply_line_patch_fallback(
+            code, target_line, patch_entries, language="python"
+        )
+        if changed:
+            patched_lines = _compute_patched_lines(code, new_code, resolved_line)
+            return {
+                "code": new_code,
+                "changed": True,
+                "engine": "line_fallback",
                 "target_line": patched_lines[0],
                 "line_delta": new_code.count("\n") - code.count("\n"),
                 "patched_lines": patched_lines,

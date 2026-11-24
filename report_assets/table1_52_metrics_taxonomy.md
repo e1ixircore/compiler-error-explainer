@@ -22,14 +22,14 @@
 | `SEC_18` | Sensitive System Path Access | File System & Path Traversal | `CWE-552` | **HIGH** | 7.0 | detector |
 | `SEC_19` | Overly Permissive File Permissions | File System & Path Traversal | `CWE-732` | **MEDIUM** | 5.5 | detector |
 | `SEC_20` | Symlink / Arbitrary File Write | File System & Path Traversal | `CWE-59` | **MEDIUM** | 4.5 | detector |
-| `SEC_21` | Hardcoded Credentials / High-Entropy Secrets | Cryptography & Secrets | `CWE-798` | **HIGH** | 7.5 | detector |
+| `SEC_21` | Hardcoded Credentials / High-Entropy Secrets | Cryptography & Secrets | `CWE-798` | **LOW** | 3.5 | detector |
 | `SEC_22` | Weak Pseudo-Random Generator | Cryptography & Secrets | `CWE-338` | **MEDIUM** | 4.0 | detector |
 | `SEC_23` | Deprecated Hash Algorithm (MD5/SHA1) | Cryptography & Secrets | `CWE-328` | **MEDIUM** | 5.0 | detector |
 | `SEC_24` | Weak Symmetric Cipher (DES/RC4/ECB) | Cryptography & Secrets | `CWE-327` | **HIGH** | 6.5 | detector |
 | `SEC_25` | Static IV / Hardcoded Salt | Cryptography & Secrets | `CWE-329` | **MEDIUM** | 5.5 | detector |
 | `SEC_26` | Disabled TLS Certificate Verification | Cryptography & Secrets | `CWE-295` | **HIGH** | 7.5 | detector |
 | `SEC_27` | Weak Key Size / Insecure SSL Version | Cryptography & Secrets | `CWE-326` | **HIGH** | 6.5 | detector |
-| `SEC_28` | Server-Side Request Forgery (SSRF) | Network & Server-Side Security | `CWE-918` | **HIGH** | 7.5 | detector |
+| `SEC_28` | Server-Side Request Forgery (SSRF) | Network & Server-Side Security | `CWE-918` | **MEDIUM** | 5.5 | detector |
 | `SEC_29` | Unrestricted Socket Binding | Network & Server-Side Security | `CWE-1327` | **MEDIUM** | 5.0 | detector |
 | `SEC_30` | Sensitive Data Exposure in Logs | Network & Server-Side Security | `CWE-532` | **LOW** | 3.0 | detector |
 | `SEC_31` | Cleartext Protocol Usage | Network & Server-Side Security | `CWE-319` | **MEDIUM** | 5.0 | detector |

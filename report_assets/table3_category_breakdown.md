@@ -2,10 +2,10 @@
 
 | Category | Before_Findings | After_Findings | Remediated | Reduction_% |
 | --- | --- | --- | --- | --- |
-| Cryptography & Secrets | 16 | 8 | 8 | 50.0 |
-| DoS & Resource Control | 10 | 5 | 5 | 50.0 |
-| File System & Path Traversal | 11 | 7 | 4 | 36.4 |
-| Injection & Execution | 16 | 3 | 13 | 81.2 |
-| Low-Level & Memory Safety | 8 | 6 | 2 | 25.0 |
-| Network & Server-Side Security | 11 | 9 | 2 | 18.2 |
-| Sandbox Escape & Reflection | 9 | 4 | 5 | 55.6 |
+| Cryptography & Secrets | 11 | 6 | 5 | 45.5 |
+| DoS & Resource Control | 8 | 5 | 3 | 37.5 |
+| File System & Path Traversal | 10 | 4 | 6 | 60.0 |
+| Injection & Execution | 13 | 1 | 12 | 92.3 |
+| Low-Level & Memory Safety | 8 | 2 | 6 | 75.0 |
+| Network & Server-Side Security | 8 | 6 | 2 | 25.0 |
+| Sandbox Escape & Reflection | 8 | 3 | 5 | 62.5 |
