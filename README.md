@@ -1,32 +1,44 @@
-# IntelliFix
+# IntelliFix (TOACD Studio)
 
-IntelliFix is a local Flask web app for diagnosing and repairing Python code.
-It combines a small set of static checks, subprocess-based execution, readable
-error explanations, and rule-based automatic fixes. It does not use an AI model:
-explanations and fixes are deterministic rules.
+IntelliFix is a local Flask web studio for diagnosing, explaining, repairing, and
+hardening **Python** and **C++** source code. It combines deterministic AST/CST
+static analysis, compiler checks (`g++`/`clang++ -fsyntax-only`), a 52-metric
+security engine, sandboxed execution, and lossless LibCST patch synthesis—running
+fully offline by default, with optional LLM synthesis when configured.
 
 ## What it does
 
-When you analyze a sample or uploaded Python file, the app:
+When you analyze a sample or uploaded Python (`.py`) or C++ (`.cpp`, `.cc`, `.cxx`)
+file, the pipeline streams live progress over Server-Sent Events (SSE) and:
 
-1. Scans the source for selected risky patterns. Critical and high severity
-   findings block analysis and execution.
-2. Checks syntax and a limited set of static issues, including undefined names,
-   obvious string/number addition mismatches, and division by a literal zero.
-3. If static analysis finds no issue, runs the code in a child Python process
-   with a five-second timeout and captures its output or exception.
-4. Shows an error explanation and, when a rule is available, proposes a fix.
-   The bounded repair loop makes at most 100 attempts (with a 60-second time
-   budget). A candidate fix is
-   checked for newly introduced vulnerability types and can be verified by
-   analyzing and running it again.
-
-Static analysis reports only the checks implemented by this project; it is
-not a complete Python type checker or security analyzer.
+1. **Security Audit & Hardening (52 Metrics)**: Scans the source via
+   `security_metrics_engine.py` and `security_analyzer.py`. Critical/high
+   findings block unsafe execution and generate LibCST-hardened remediation
+   patches.
+2. **Syntax & Static Analysis**:
+   - **Python**: Checks syntax, undefined names, type mismatches, out-of-bounds
+     indexing, division by zero, and related semantic bugs via `static_analyzer.py`.
+   - **C++**: Runs the host C++ compiler with `-fsyntax-only -Wall -Wextra -std=c++17`
+     via `cpp_extractor.py` and maps diagnostics to structured explanations and
+     fixes via `cpp_explainer.py`.
+3. **Sandboxed Runtime Verification**: When Python code parses cleanly and passes
+   security gates, executes it inside the multi-engine sandbox (`sandbox.py`) with
+   strict time, memory, filesystem, and network isolation to catch runtime
+   exceptions.
+4. **Lossless Patching & Agentic Repair Loop**:
+   - Proposes readable **Mistake / Why / Fix** explanations alongside unified
+     diffs for each diagnostic card.
+   - Applies individual card fixes via `POST /api/apply-patch` using **LibCST**
+     (`cst_patcher.py`) to preserve comments, multi-line expressions, and mixed
+     tabs/spaces, with an indentation- and comment-preserving fallback when an
+     unrelated `SyntaxError` exists elsewhere in the file.
+   - Runs a bounded iterative repair loop (`agentic_compiler.py` / `app.py`, up
+     to 100 attempts within a 60-second budget), rejecting candidate patches that
+     introduce new vulnerabilities or regressions.
 
 ## Requirements and startup
 
-Use Python with `pip`, then install the packages from the project root:
+Use Python 3.9+ with `pip`, then install dependencies from the project root:
 
 ```bash
 python -m pip install -r requirements.txt
@@ -34,7 +46,8 @@ python gui.py
 ```
 
 Open [http://127.0.0.1:5001](http://127.0.0.1:5001) in your browser. The app
-binds to localhost on port 5001. You can also start the Flask app directly:
+binds to `127.0.0.1` on port `5001` (or automatically falls back to `5003`–`5005`
+if `5001` is busy). You can also start the Flask app directly:
 
 ```bash
 python app.py
@@ -42,78 +55,90 @@ python app.py
 
 To stop the server, press `Ctrl+C` in the terminal.
 
-## Using the web app
+## Using the web studio
 
-- The studio opens with a blank, unsaved file. Type code, then scan or run it; use
-  **Save** to name and save it as a new file without replacing a sample.
-- Choose **New** at any time to start another blank file.
-- Select a listed sample file, or upload a `.py` file.
-- Choose **Scan & Diagnose Error** to analyze it and view the diagnostic,
-  suggested code, and measured execution metrics.
-- Edit the suggested code as needed. **Save Modification** writes a separate
-  `*_fixed.py` file rather than overwriting the original.
-- **Run Modified Code** executes the edited code and displays its output.
-- Open **View Eco Analytics** for the illustrative analytics dashboard.
+- **Files & Uploads**: Open **☰ Files** to filter samples (`All`, `Errors`,
+  `Security`) or click **Upload .py / .cpp**. Uploaded files are stored in the
+  working directory with a `test_upload_` prefix and are never executed until you
+  explicitly analyze or run them.
+- **Language Selector**: Defaults to `Auto` (detects Python vs. C++ from filename
+  and code), or switch explicitly to `Python` or `C++`.
+- **Analyze / Re-analyze**: Runs the SSE-streaming pipeline and populates the
+  3-pillar score header (**Security /40**, **Errors /45**, **Efficiency /15**),
+  **Diagnostics** cards, **Pipeline** agent trace, and **Output** terminal.
+- **Applying Fixes**:
+  - Click **Apply Rule Fix** on any individual diagnostic card to apply that
+    single patch via `/api/apply-patch`.
+  - Click **Edit** on a card to modify the line inline, or **+ Line above L…**
+    to insert a new line directly in the editor.
+  - Click **Apply N Auto-Patches** in the diagnostics toolbar to apply all
+    verified fixes at once and re-run the pipeline.
+  - Use **↶ Undo** (`Cmd/Ctrl+Z`) to revert edits.
+- **Run & Save**: **Run** executes the current code in the sandbox (or compiles
+  and runs C++); **Save** writes a separate `*_fixed.py` / `*_fixed.cpp` file
+  without overwriting the original sample.
+- **Navigation**: Switch between **Studio** (`/`), **Suites** (`/suite-report`),
+  and **Eco Dashboard** (`/analytics`) in the top bar.
 
-Uploads are stored in the project working directory with a `test_upload_`
-prefix. Uploaded code is not executed until you explicitly analyze or run it.
+## Metrics & CodeCarbon
 
-## Metrics
-
-The analysis view reports the measured subprocess execution time. To measure
-CodeCarbon emissions for the lifetime of the web server, install CodeCarbon
-in the active Python environment and start the GUI with:
+The analysis view reports measured execution time and CodeCarbon energy/emissions
+when enabled. To track CodeCarbon emissions for the lifetime of the server,
+start with:
 
 ```bash
 USE_CODECARBON=1 python gui.py
 ```
 
-The server prints its total measured emissions in mg CO2-eq when it exits
-(including when stopped with `Ctrl+C`). During this mode, CodeCarbon does not
-start a second overlapping tracker for each analysis. CodeCarbon measurements
-depend on the host environment and may be zero or unavailable for short runs.
-The `/analytics` dashboard reads CodeCarbon's output file; its other illustrative
-charts are not benchmark results or measurements of the current analysis.
+The server prints its total measured emissions in mg CO2-eq on exit (including
+`Ctrl+C`) and writes to `emissions.csv`, which `/analytics` reads.
 
 ## API routes
 
-The Flask app also exposes these routes:
-
 | Route | Purpose |
 |---|---|
-| `GET /` | Main web studio |
-| `GET /analytics` | Illustrative analytics dashboard |
-| `GET /api/files` | List available sample and fixed files |
-| `GET /api/source?filename=...` | Read an allowed file |
+| `GET /` | Main IntelliFix web studio |
+| `GET /suite-report` | Benchmark & suite evaluation report view |
+| `GET /analytics` | Eco & telemetry analytics dashboard |
+| `GET /api/files` | List available sample, benchmark, and fixed files |
+| `GET /api/source?filename=...` | Read an allowed source file |
 | `POST /api/file` | Read an allowed file (used by the web UI) |
-| `POST /api/analyze` | Security scan, diagnose, explain, and suggest a fix |
-| `POST /api/execute` | Security scan and execute submitted code |
-| `POST /api/save` | Save code as a separate fixed file, or create a named new file |
-| `POST /api/upload` | Save an uploaded Python file without running it |
-| `GET /api/analytics` | Return illustrative analytics data |
+| `POST /api/analyze` | Security scan, diagnose, explain, and synthesize fixes (JSON or SSE stream) |
+| `POST /api/analyze/stream` | Explicit SSE streaming analysis endpoint |
+| `POST /api/apply-patch` | Apply a single diagnostic card patch via LibCST (with line fallback) |
+| `POST /api/agentic-compile` | Run the multi-agent compile-and-harden coordinator |
+| `POST /api/security-metrics` | Run the 52-metric security analysis engine |
+| `POST /api/execute` | Security scan and execute submitted Python or C++ code |
+| `POST /api/save` | Save code as a separate fixed file or create a named file |
+| `POST /api/upload` | Save an uploaded `.py` / `.cpp` file without executing it |
+| `GET /api/suite-report` | Return structured suite benchmark report data |
+| `GET /api/analytics` | Return eco/analytics dashboard data |
+| `POST /api/analytics/refresh` | Refresh analytics metrics |
+| `GET /api/sandbox/status` | Inspect active sandbox engine, isolation boundaries, and capabilities |
 
-The JSON request and response shapes are implemented in `app.py` and used by
-the bundled web UI.
+All code-accepting endpoints enforce a 100 KB input size limit.
 
 ## Project files
 
-- `app.py` — Flask application, routes, repair loop, and fix verification
+- `app.py` — Flask application, REST/SSE routes, repair loop, and fix verification
 - `gui.py` — local web server launcher
-- `static_analyzer.py` — AST-based static checks
-- `security_analyzer.py` — AST-based checks for selected risky patterns
-- `error_extractor.py` — analysis and child-process execution
-- `ir_generator.py` — structured diagnostic data
-- `nlp_explainer.py` — rule-based explanations and fixes
-- `templates/` — web studio and analytics pages
-- `test*.py` — sample Python files shown in the studio
-- `run_checks.py` — batch diagnostic/repair checks for selected samples
-- `check_word2number.py` — checks number-word `ValueError` fixes such as `int('seventeen')`
-- `sandbox.py` — multi-engine secure sandbox implementation (macOS Seatbelt, Docker/gVisor, CPython audit hooks)
-- `sandbox_profile.sb` — Apple Seatbelt profile language (.sb) configuration for kernel containment
-- `test_sandbox.py` — comprehensive security test suite validating sandbox isolation and attack containment
-
-There is no `main.py` command-line application or `evaluation.py` module in the
-current project. Start the app with `python gui.py` or `python app.py`.
+- `cst_patcher.py` — LibCST lossless code mutation, security hardening, and single-issue patch engine
+- `agentic_compiler.py` — multi-iteration agentic compiler & hardening coordinator
+- `security_metrics_engine.py` — 52-metric security analysis & risk scoring engine
+- `security_analyzer.py` — AST-based checks for critical risky patterns
+- `static_analyzer.py` — Python AST-based static checks
+- `error_extractor.py` — Python error extraction and sandboxed execution
+- `cpp_extractor.py` — C++ compiler diagnostic extraction (`g++`/`clang++`)
+- `cpp_explainer.py` — C++ error explanations and rule-based fixes
+- `ir_generator.py` — structured diagnostic intermediate representation
+- `nlp_explainer.py` — deterministic rule-based explanations and Python fixes
+- `sandbox.py` — multi-engine secure sandbox (macOS Seatbelt, Docker/gVisor, CPython audit hooks)
+- `sandbox_profile.sb` — Apple Seatbelt profile (`.sb`) for kernel containment
+- `templates/` — `index.html` (Studio), `suite_report.html` (Suites), and `analytics.html` (Eco Dashboard)
+- `tests/` — pytest unit, CST patcher, security metrics, and repair regression suites
+- `test_sandbox.py` — sandbox isolation and attack containment test suite
+- `test*.py`, `test_cpp_*.cpp`, `benchmarks/` — sample Python/C++ files and benchmark suites
+- `generate_benchmarks.py`, `generate_suite_report.py`, `run_benchmark_and_plots.py` — benchmark generation and reporting scripts
 
 ## Sandboxing and Security Architecture
 
@@ -121,26 +146,24 @@ TOACD utilizes a multi-layered, defense-in-depth **Sandbox Engine** (`sandbox.py
 
 1. **macOS Native Seatbelt (`sandbox-exec` with `.sb` profile)**:
    - **Kernel-Enforced Mandatory Access Control (MAC)** via Apple Seatbelt Profile Language (`sandbox_profile.sb`).
-   - **Zero Network Access**: Completely disables outbound and inbound socket creation (`(deny network*)`).
-   - **Read-Only Host Filesystem**: Arbitrary file creation/modification is denied globally (`(deny file-write*)`). Writes are confined exclusively to isolated ephemeral scratch directories.
-   - **Credential Protection**: Explicitly prohibits reading sensitive user configurations, keys, and dotfiles (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.bash_history`, `~/.zsh_history`, `/Library/Keychains`).
-   - **Restricted Process Execution**: Prohibits executing arbitrary binaries (`/bin/sh`, `/bin/bash`, `rm`, `curl`) by whitelisting only designated runtime binaries.
+   - **Zero Network Access**: Disables outbound and inbound socket creation (`(deny network*)`).
+   - **Read-Only Host Filesystem**: Denies arbitrary file writes globally (`(deny file-write*)`); writes are confined to isolated ephemeral scratch directories.
+   - **Credential Protection**: Blocks reading sensitive configs, keys, and dotfiles (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.bash_history`, `~/.zsh_history`, `/Library/Keychains`).
+   - **Restricted Process Execution**: Whitelists only designated runtime binaries.
 
 2. **Ephemeral Docker / gVisor Container Engine**:
-   - For containerized or Linux deployments, untrusted code is executed inside ephemeral containers (`--rm -i --network none --read-only --user 1000:1000 --cap-drop ALL --memory 256m --cpus 1.0`).
-   - Supports optional gVisor (`--runtime runsc`) for hardware-independent syscall interception.
+   - For containerized or Linux deployments, untrusted code runs in ephemeral containers (`--rm -i --network none --read-only --user 1000:1000 --cap-drop ALL --memory 256m --cpus 1.0`).
+   - Supports optional gVisor (`--runtime runsc`) for syscall interception.
 
 3. **In-Process Defense-in-Depth (Audit Hooks & POSIX Resource Limits)**:
-   - CPython 3.8+ audit hooks (`sys.addaudithook`) intercept subprocess calls (`subprocess.Popen`, `os.system`), network activity (`socket.*`), ctypes tampering, and sensitive path access at the interpreter level.
-   - POSIX `resource.setrlimit` enforces hard CPU time limits (`RLIMIT_CPU`), virtual memory bounds (`RLIMIT_AS`), file size write limits (`RLIMIT_FSIZE`), and descriptor limits (`RLIMIT_NOFILE`).
+   - CPython 3.8+ audit hooks (`sys.addaudithook`) intercept subprocess calls (`subprocess.Popen`, `os.system`), network activity (`socket.*`), `ctypes` tampering, and sensitive path access.
+   - POSIX `resource.setrlimit` enforces hard CPU (`RLIMIT_CPU`), virtual memory (`RLIMIT_AS`), file write size (`RLIMIT_FSIZE`), and descriptor (`RLIMIT_NOFILE`) limits.
 
-Sandbox engine status and capabilities can be inspected at runtime via `get_sandbox_status()` or the `/api/sandbox/status` REST endpoint. Run the security verification suite with:
+## Testing & CI
+
+Run the full test suite with `pytest` (also executed automatically in GitHub Actions across Python 3.9–3.12 via `.github/workflows/ci.yml`):
+
 ```bash
-python test_sandbox.py
+pytest -v tests/
+pytest -v test_sandbox.py
 ```
-
-The app also limits submitted code to 100 KB on its relevant endpoints.
-Python's parser reports syntax errors one at a time; the static checks can
-collect multiple semantic findings only when the source parses successfully.
-Automatic fixes are limited to the rules implemented in `nlp_explainer.py`;
-some errors receive an explanation without a fix.
